@@ -1,0 +1,33 @@
+groups:
+  - name: taskflow-observability-alerts
+    rules:
+      - alert: TaskFlowHighLatency
+        expr: |
+          (
+            sum(rate(http_request_duration_seconds_sum[1m]))
+            / clamp_min(sum(rate(http_request_duration_seconds_count[1m])), 1)
+          ) > 0.25
+        for: 10s
+        labels:
+          severity: warning
+        annotations:
+          summary: "TaskFlow elevated HTTP response latency"
+          description: "Average HTTP request duration exceeded 250ms over 1m."
+
+      - alert: TaskFlowBackendDown
+        expr: up{job="taskflow-backend"} == 0
+        for: 10s
+        labels:
+          severity: critical
+        annotations:
+          summary: "TaskFlow backend service down"
+          description: "Prometheus failed to scrape taskflow-backend:3000/metrics for 10s."
+
+      - alert: TaskFlowHigh5xxErrorRate
+        expr: sum(rate(http_requests_total{status=~"5.."}[1m])) > 0
+        for: 10s
+        labels:
+          severity: critical
+        annotations:
+          summary: "TaskFlow HTTP 5xx error spike detected"
+          description: "TaskFlow backend is returning HTTP 5xx responses."

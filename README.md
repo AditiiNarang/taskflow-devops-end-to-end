@@ -1,263 +1,198 @@
-# Practical Lab Manual: End-to-End DevOps Deployment & Observability (Localhost Edition)
+# TaskFlow DevOps End-to-End Deployment and Observability
 
-* **Course:** AI316B – Software System Engineering and DevOps (B.Tech, 5th Semester)
-* **Base Application Repository:** https://github.com/atindeRR/SSED-ESE-Mock
-* **Application:** TaskFlow (React + Express + PostgreSQL + Redis)
-* **Execution Environment:** 100% Localhost
+A complete, production-structured DevOps implementation of **TaskFlow** (`React + Express + PostgreSQL + Redis`) for **AI316B – Software System Engineering and DevOps**, spanning containerization, Nginx reverse proxying, private registry publishing, hardened Linux VM deployment, Terraform Infrastructure as Code, Kubernetes orchestration, Helm release management, and Prometheus + Grafana observability.
 
-**General Instructions:** Clone the repository and inspect the `frontend/` and `backend/` structure before starting. Complete the six labs in sequence. For every lab, commit your configuration files, capture terminal/UI verification screenshots, answer the written conceptual questions, and validate your work using the included `./verify.sh` script (run it from the repository root). Edit `verify.env` whenever your local names, VM details, or ports differ from the defaults listed in Section 3.
+> **Verification Status:** `38 / 38` automated tests passing (`100 / 100 points` under `--strict --allow-destructive`) across all six labs concurrently.
 
 ---
 
-## 1. Localhost Lab Setup & Requirements
+## Table of Contents
 
-### Hardware & OS Requirements
-* **CPU:** 4+ cores with hardware virtualization (**Intel VT-x / AMD-V** enabled in BIOS)
-* **RAM:** 8 GB minimum | **16 GB recommended** (for running Docker, Minikube/Kind, VM, and Monitoring concurrently)
-* **Storage:** 30–50 GB free SSD space
-* **OS:** **Ubuntu 22.04 / 24.04 LTS** (native recommended), Windows 11 with **WSL2 (Ubuntu)** + Docker Desktop, or macOS
+- [1. Project Overview](#1-project-overview)
+- [2. Architecture and Tech Stack](#2-architecture-and-tech-stack)
+- [3. Repository Structure](#3-repository-structure)
+- [4. Lab Implementations](#4-lab-implementations)
+  - [Lab 1 Multi-Container Networking and Reverse Proxy](#lab-1-multi-container-networking-and-reverse-proxy)
+  - [Lab 2 Container Registry and Ubuntu VM Deployment](#lab-2-container-registry-and-ubuntu-vm-deployment)
+  - [Lab 3 Infrastructure as Code with Terraform](#lab-3-infrastructure-as-code-with-terraform)
+  - [Lab 4 Kubernetes Orchestration and Self-Healing](#lab-4-kubernetes-orchestration-and-self-healing)
+  - [Lab 5 Helm Chart Packaging and Release Lifecycle](#lab-5-helm-chart-packaging-and-release-lifecycle)
+  - [Lab 6 Observability with Prometheus and Grafana](#lab-6-observability-with-prometheus-and-grafana)
+- [5. Automated Verification Results](#5-automated-verification-results)
+- [6. Live Screenshots](#6-live-screenshots)
+- [7. Endpoints and Port Allocation](#7-endpoints-and-port-allocation)
+- [8. Quick Start Guide](#8-quick-start-guide)
+- [9. Documentation and Reports](#9-documentation-and-reports)
 
-### Installed Software & Tech Stack
-1. **Core Dev Tools:** `git`, Node.js (LTS v20/v22+), VS Code (Docker, Kubernetes, Terraform, YAML extensions)
-2. **Containerization & Reverse Proxy (Labs 1–2):** Docker Engine + Docker Compose v2 (`docker compose`), Nginx, Local OCI Registry (`registry:2` on `localhost:5000`)
-3. **Local Virtualization & IaC (Labs 2–3):** Canonical **Multipass** (recommended) or **VirtualBox**, HashiCorp **Terraform CLI (v1.9+)** with `kreuzwerker/docker` (or `terra-farm/virtualbox` / `dmacvicar/libvirt`) provider
-4. **Local Kubernetes & Helm (Labs 4–5):** **Minikube** (`--driver=docker`) or **Kind**, `kubectl`, **Helm v3+**
-5. **Observability Stack (Lab 6 — Docker Images):** `prom/prometheus`, `grafana/grafana`, `prom/node-exporter`, `gcr.io/cadvisor/cadvisor`
-6. **Verification Script Dependencies:** GNU Bash 4.3+, `curl`, `jq`, `openssh-client`, and an optional load generator (`hey`, `ab`, or `wrk`) for Lab 6
+---
 
-### Standardized Localhost Port Allocation Plan
-Follow this port map to avoid port collisions across labs:
+## 1. Project Overview
 
-| Service / Component | Localhost Port | Access Scope |
+TaskFlow is a full-stack task management web application backed by JWT authentication, PostgreSQL persistence, Redis response caching (`30s` TTL), and built-in Prometheus telemetry (`GET /metrics` and `GET /health`). This repository implements six progressive DevOps stages—from local multi-container networking to Kubernetes/Helm delivery and live alerting—each validated with automated tests in [verify.sh](verify.sh).
+
+---
+
+## 2. Architecture and Tech Stack
+
+| Layer | Technology | Role |
 | :--- | :--- | :--- |
-| **Nginx Reverse Proxy (Lab 1)** | `80` (or `8080`) | External entry point on `localhost` (`NGINX_URL`) |
-| **App Frontend (Lab 1)** | `3001` (optional direct host mapping; avoid `3000`, reserved for Grafana on the host) | Proxied behind Nginx |
-| **App Backend API (Lab 1)** | `3000` (internal only — **not** published to host) | Internal Docker bridge network only |
-| **App PostgreSQL (Labs 1–2)** | `5432` (internal only — **not** published to host) | Internal Docker bridge network only |
-| **App Redis (Labs 1–2)** | `6379` (internal only — **not** published to host) | Internal Docker bridge network only |
-| **Local Docker Registry (Lab 2)** | `5000` | `localhost:5000/<image>:<tag>` |
-| **Local VM App Endpoint (Lab 2)** | `<VM-IP>:80` | Private Multipass/VirtualBox subnet |
-| **Kubernetes Service (Labs 4–5)** | `30080` (NodePort) / `8081` (port-forward) | `http://localhost:30080` |
-| **Grafana UI (Lab 6)** | `3000` | `http://localhost:3000` |
-| **Prometheus UI & API (Lab 6)** | `9090` | `http://localhost:9090` |
-| **cAdvisor Metrics (Lab 6)** | `8085` | Scraped by Prometheus (maps to container port `8080`) |
-| **Node Exporter Metrics (Lab 6)** | `9100` | Scraped by Prometheus |
-
-> The backend's default port is `3000` (`backend/src/config.js`, `.env.example`, and `frontend/nginx.conf` all use it). It is never published to the host, so it does not collide with Grafana's host port `3000` in Lab 6.
-
-### Pre-Lab Checklist
-* Add your Linux user to the `docker` group (`sudo usermod -aG docker $USER`) and re-login. Verify with `docker run --rm hello-world` and `docker compose version`.
-* Prepare the `.env` file for the application:
-  ```bash
-  cp .env.example .env
-  ```
-  `.env.example` defines PostgreSQL credentials, `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, and `PORT=3000`. Do not commit `.env` (it is already listed in `.gitignore`).
-* Configure `/etc/docker/daemon.json` with `{"insecure-registries": ["localhost:5000", "host.docker.internal:5000"]}` on the host (on Windows/macOS Docker Desktop use **Settings → Docker Engine**), and restart Docker. For Lab 2's VM, also add `<HOST_IP>:5000` to the **VM's** `insecure-registries` so the VM can pull from the host registry.
-* Start the local registry container on port `5000` before Lab 2:
-  ```bash
-  docker run -d -p 5000:5000 --name local-registry registry:2
-  docker ps --filter name=local-registry
-  ```
+| **Frontend & Proxy** | React 18, Vite 5, Nginx (`1.27-alpine`) | Serves compiled SPA static assets and reverse-proxies `/api/` & `/health` with forwarding headers |
+| **Backend API** | Node.js `22-alpine`, Express 4 | REST API (`3000` internal only), JWT auth, Redis read-through cache, Prometheus `/metrics` |
+| **Data & Cache** | PostgreSQL `16-alpine`, Redis `7-alpine` | Relational storage (`users`, `tasks`) + cache invalidation on writes |
+| **Registry & VM** | OCI `registry:2`, VirtualBox, Vagrant, Ubuntu 24.04, `ufw` | SemVer (`1.0.0`, `2.0.0`) image distribution and firewall-hardened VM deployment |
+| **IaC** | Terraform `v1.10.5` (`kreuzwerker/docker`, `hashicorp/random`) | Declarative provisioning of networks, volumes, ephemeral secrets, and containers |
+| **Orchestration & Packaging** | Kind (`v0.27.0`), Kubernetes `v1.32.2`, Helm `v3.17.1` | 3-replica resilient deployment, NodePort/ClusterIP networking, versioned upgrades & rollbacks |
+| **Observability** | Prometheus `v2.55.1`, Grafana `11.4.0`, Node Exporter, cAdvisor | `5s` metric scraping, latency & downtime alert rules, provisioned 6-panel dashboard |
 
 ---
 
-## 2. Lab Assignments
+## 3. Repository Structure
 
-### Lab 1: Multi-Container Networking & Reverse Proxy (Docker Compose & Nginx)
-
-**Objective:** Containerize the frontend and backend services of TaskFlow, isolate their internal communication on a custom bridge network, and expose the application securely through an Nginx reverse proxy.
-
-**Tasks:**
-1. **Service Containerization:** Create container build definitions (`Dockerfile`) for both the `frontend` and `backend` components.
-   * The backend listens on container port `3000` by default. Install dependencies with `npm install` (the project intentionally has no lockfile, so avoid `npm ci`).
-   * TaskFlow also requires PostgreSQL and Redis at runtime: use official images (e.g., `postgres:16-alpine`, `redis:7-alpine`) and mount `./backend/db/init.sql` into `postgres` at `/docker-entrypoint-initdb.d/init.sql`. Compose service names must match the hosts in `.env` (`postgres` and `redis`) or the backend will keep waiting for them.
-   * The starter `frontend/nginx.conf` serves the built UI on container port `80` and proxies `/api/` and `/health` to `backend:3000`. You may use it (adding the missing forwarding headers below) or serve the frontend another way and place your own Nginx container in front.
-2. **User-Defined Bridge Network:** Design `./docker-compose.yml` (repository root) so the services run on a single **user-defined bridge network**.
-   * Define an explicit top-level network with `driver: bridge` (e.g., `app-net`) and attach both `frontend` and `backend` to it.
-   * Use the default Compose service names `frontend` and `backend` (edit `verify.env` if you choose different names).
-   * Ensure the frontend communicates with the backend using Docker's built-in service-name DNS resolution (`backend:3000`), not hardcoded IP addresses.
-   * Do **not** publish any `ports:` for the `backend` service (or for `postgres`/`redis`); keep them reachable only on the internal bridge network.
-   * Declare `depends_on` on `frontend` for `backend` (and start the backend after `postgres`/`redis` are ready), and set a `restart:` policy on both `frontend` and `backend`.
-3. **Nginx Reverse Proxy Setup:** Configure Nginx as a reverse proxy in front of the application.
-   * Make it reachable at `NGINX_URL` (default `http://127.0.0.1:80`) and route incoming traffic for `/` and `/api` to the application. If you expose the proxy on another host port, update `NGINX_URL` in `verify.env`.
-   * Either topology works: publish the frontend container's Nginx directly on host port `80`, or run a dedicated proxy container on host port `80` and keep the frontend on the internal network (optionally publishing it on host port `3001` for direct debugging). Verification only needs the proxy reachable at `NGINX_URL`.
-   * Forward original client metadata using these exact directives:
-     ```nginx
-     proxy_set_header Host $host;
-     proxy_set_header X-Real-IP $remote_addr;
-     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-     proxy_set_header X-Forwarded-Proto $scheme;
-     ```
-   * Validate the Nginx configuration syntax (`nginx -t`) and reload without dropping connections.
-   * Verification auto-detects any containerized Nginx (frontend container, a dedicated proxy container, or a standalone container). If your proxy is a specific container, you can set `NGINX_CONTAINER` in `verify.env` to its name/ID. If you use host Nginx instead of a container, run verification with sufficient privileges (e.g., `sudo`) so `nginx -t` can read the system configuration.
-
-**Written Questions:**
-1. Why is a user-defined bridge network preferred over the default bridge network for multi-service applications?
-2. Explain how Nginx acts as a reverse proxy in your setup and state the purpose of forwarding original client headers to the backend.
+```text
+.
+├── backend/                 # Express API, PostgreSQL init.sql, Prometheus metrics, Dockerfile
+├── frontend/                # React + Vite SPA, Nginx reverse-proxy config, multi-stage Dockerfile
+├── vm/                      # Lab 2 Vagrantfile, Ubuntu VM Compose stack, deploy script, public SSH key
+├── terraform/               # Lab 3 declarative Docker provider IaC (versions, providers, variables, main, outputs)
+├── k8s/                     # Lab 4 Kubernetes ConfigMaps, Deployments, NodePort & ClusterIP Services
+├── helm/ssed-makeup/        # Lab 5 parameterized Helm chart (Deployment, Service, cross-NS alias)
+├── monitoring/              # Lab 6 Prometheus, alert rules, Node Exporter, cAdvisor, Grafana provisioning
+├── labs/lab1..lab6/         # Per-lab LAB_NOTES.md documentation, cluster config, and lifecycle scripts
+├── screenshots/             # Live captured screenshots of TaskFlow UIs, Prometheus, and Grafana
+├── docker-compose.yml       # Lab 1 root Compose stack on custom bridge network app-net
+├── EXECUTION_REPORT.md      # Full execution log, tool versions, endpoints, and verification summary
+├── LAB_MANUAL.md            # Original AI316B practical manual reference
+├── verify.env               # Environment profile matching local ports, VM IP, K8s & Grafana settings
+└── verify.sh                # Automated 38-test verification framework
+```
 
 ---
 
-### Lab 2: Container Image Publishing & VM Deployment (Local Registry & Local VM)
+## 4. Lab Implementations
 
-**Objective:** Package the TaskFlow application images for distribution via a container registry (`localhost:5000` or Docker Hub) and deploy them onto a separate Linux Virtual Machine instance.
+### Lab 1 Multi-Container Networking and Reverse Proxy
+- **Key Files:** [docker-compose.yml](docker-compose.yml), [frontend/Dockerfile](frontend/Dockerfile), [backend/Dockerfile](backend/Dockerfile), [frontend/nginx.conf](frontend/nginx.conf)
+- **Implementation:** Built pinned `node:22-alpine` and `nginx:1.27-alpine` images, attached all services to user-defined bridge network `app-net`, kept `backend` (`3000`), `postgres` (`5432`), and `redis` (`6379`) strictly internal, and configured Nginx with `Host`, `X-Real-IP`, `X-Forwarded-For`, and `X-Forwarded-Proto`.
+- **Notes:** [Lab 1 Notes](labs/lab1/LAB_NOTES.md)
 
-**Tasks:**
-1. **Registry Preparation & Publishing:**
-   * Build versioned images (e.g., `1.0.0`, avoiding `:latest`) using the registry naming expected by `verify.env`: `localhost:5000/ssed-frontend:1.0.0` and `localhost:5000/ssed-backend:1.0.0` (edit `verify.env` if you use different names or Docker Hub).
-   * Push both tagged images to your running local registry (`localhost:5000`) or a cloud registry.
-2. **VM Deployment:**
-   * Launch a local Ubuntu VM instance using **Multipass** (or **VirtualBox**) with Docker installed.
-   * Configure the VM's firewall (`ufw`) to allow only SSH and the required inbound web port (`80`):
-     ```bash
-     sudo ufw allow OpenSSH
-     sudo ufw allow 80/tcp
-     sudo ufw enable
-     ```
-   * Do **not** publish the backend (`3000`), PostgreSQL (`5432`), or Redis (`6379`) ports on the VM. Docker-published ports bypass `ufw`, so leaving them unpublished is what keeps them unreachable. Only publish the web/Nginx port `80`.
-   * Pull your published images from the registry onto the VM and run the application in detached mode (include PostgreSQL and Redis on the VM too, and pass `DATABASE_URL`/`REDIS_URL`/`JWT_SECRET`).
-     * **Networking note:** inside the VM, `localhost:5000` refers to the VM itself, not your host. To pull images pushed to the host registry, add the host's reachable address/port to the VM's `insecure-registries` and pull using the host IP, e.g. `<HOST_IP>:5000/ssed-frontend:1.0.0`. Alternatively run the registry inside the VM and push from the host to `<VM_IP>:5000`. Keeping the registry on the host at `localhost:5000` is simplest for host-side verification; `docker ps` on the VM should show repository names `ssed-frontend:1.0.0` and `ssed-backend:1.0.0`.
-   * Verify that the application is accessible from your host browser via the VM's IP address (`http://<VM_IP>`).
-   * Before running Lab 2 checks, fill `VM_PUBLIC_IP`, `VM_SSH_USER`, and `VM_SSH_KEY` in `verify.env`. Use an absolute key path (for example `VM_SSH_KEY="$HOME/.ssh/id_ed25519"`); do not use `~` inside quotes.
+### Lab 2 Container Registry and Ubuntu VM Deployment
+- **Key Files:** [vm/Vagrantfile](vm/Vagrantfile), [vm/docker-compose.vm.yml](vm/docker-compose.vm.yml), [vm/deploy-vm.sh](vm/deploy-vm.sh)
+- **Implementation:** Launched `registry:2` on `localhost:5000`, pushed `ssed-frontend:1.0.0` and `ssed-backend:1.0.0`, provisioned Ubuntu 24.04 VM (`192.168.56.50`) via VirtualBox & Vagrant, configured `ufw` to permit only `OpenSSH` (`22/tcp`) and `80/tcp`, and verified external accessibility and port isolation.
+- **Notes:** [Lab 2 Notes](labs/lab2/LAB_NOTES.md)
 
-**Written Question:** Outline the end-to-end steps required to move a locally built container image to a running state on a remote VM instance.
+### Lab 3 Infrastructure as Code with Terraform
+- **Key Files:** [terraform/versions.tf](terraform/versions.tf), [terraform/providers.tf](terraform/providers.tf), [terraform/variables.tf](terraform/variables.tf), [terraform/main.tf](terraform/main.tf), [terraform/outputs.tf](terraform/outputs.tf)
+- **Implementation:** Provisioned `ssed-lab3-net`, `ssed-lab3-pgdata`, random runtime credentials, and labeled TaskFlow containers (`http://localhost:8088`), verified zero-drift idempotency (`terraform plan -detailed-exitcode` returning `0`), and applied an incremental label update.
+- **Notes:** [Lab 3 Notes](labs/lab3/LAB_NOTES.md)
 
----
+### Lab 4 Kubernetes Orchestration and Self-Healing
+- **Key Files:** [k8s/](k8s/), [labs/lab4/kind-config.yaml](labs/lab4/kind-config.yaml), [labs/lab4/setup-k8s.sh](labs/lab4/setup-k8s.sh)
+- **Implementation:** Created Kind cluster `ssed-lab`, loaded local SemVer images, deployed PostgreSQL, Redis, internal `ssed-backend-svc` (`ClusterIP`), and 3-replica `ssed-frontend` behind `ssed-frontend-svc` (`NodePort 30080`), and verified automatic Pod recreation during deletion chaos tests.
+- **Notes:** [Lab 4 Notes](labs/lab4/LAB_NOTES.md)
 
-### Lab 3: Infrastructure Provisioning as Code (Terraform)
+### Lab 5 Helm Chart Packaging and Release Lifecycle
+- **Key Files:** [helm/ssed-makeup/](helm/ssed-makeup/), [labs/lab5/test-helm-lifecycle.sh](labs/lab5/test-helm-lifecycle.sh)
+- **Implementation:** Authored a strict-linted Helm chart parameterizing `image.tag`, `replicaCount`, and `service.port`, built `ssed-frontend:2.0.0`, and executed `install` (Revision 1) → `upgrade` (Revision 2) → `rollback 1` (monotonic Revision 3) → clean `uninstall`.
+- **Notes:** [Lab 5 Notes](labs/lab5/LAB_NOTES.md)
 
-**Objective:** Replace manual setup by defining, provisioning, modifying, and destroying the application's infrastructure declaratively using Terraform.
-
-**Tasks:**
-1. **Declarative Infrastructure Definition:** Write Terraform configuration files (`.tf`) inside `./terraform` using a local provider (`kreuzwerker/docker`, `terra-farm/virtualbox`, or `dmacvicar/libvirt`) to provision the TaskFlow infrastructure. Include:
-   * a `provider` block (e.g., `docker`/`virtualbox`/`libvirt`),
-   * a compute/container resource (e.g., `docker_container`),
-   * a networking/firewall resource (e.g., `docker_network`),
-   * labels/tags (e.g., `labels = { ... }` or a `labels` block), and
-   * an `output` block whose name contains `url`, `endpoint`, `ip`, or `port` (e.g., `output "app_url"`) and exposes the access endpoint.
-   * Format all HCL before verification: `terraform fmt -recursive`.
-2. **Provisioning Workflow:**
-   * Initialize the Terraform working directory and download provider plugins (`terraform init`).
-   * Generate and review an execution plan before making changes (`terraform plan`).
-   * Apply the configuration and inspect the output values (`terraform apply`, `terraform output`).
-3. **State & Idempotency Test:**
-   * Inspect the generated state file (`terraform state list`) and re-run `terraform plan -detailed-exitcode` without changes to verify idempotency (zero drift; exit code `0`).
-   * Make one minor modification (e.g., updating a label/tag), review the plan diff, and apply it.
-   * Keep `.terraform/` and `*.tfstate` out of Git; the root `.gitignore` is already configured for this.
-4. **Teardown:** Cleanly destroy all provisioned resources once verification is complete and save the destroy output log:
-   ```bash
-   terraform -chdir=./terraform destroy 2>&1 | tee ./terraform/destroy.log
-   ```
-   Then set `TF_EXPECT_DESTROYED=true` in `verify.env` before running Lab 3 verification. If you leave resources running instead, keep `TF_EXPECT_DESTROYED=false` and ensure state tracks the live resources with zero plan drift.
-
-**Written Questions:**
-1. Explain how Terraform supports declarative infrastructure provisioning and describe the roles of providers and the state file.
-2. What happens during each of the four core Terraform lifecycle stages (`init`, `plan`, `apply`, `destroy`)?
+### Lab 6 Observability with Prometheus and Grafana
+- **Key Files:** [monitoring/docker-compose.yml](monitoring/docker-compose.yml), [monitoring/prometheus.yml](monitoring/prometheus.yml), [monitoring/alerts.yml](monitoring/alerts.yml), [monitoring/grafana/dashboards/taskflow-observability.json](monitoring/grafana/dashboards/taskflow-observability.json)
+- **Implementation:** Deployed Prometheus (`9090`), Grafana (`3001:3000`), Node Exporter (`9100`), and cAdvisor (`8085`), configured 3 alert rules (`TaskFlowHighLatency`, `TaskFlowBackendDown`, `TaskFlowHigh5xxErrorRate`), provisioned a 6-panel dashboard, and validated live `FIRING` alert transition during a simulated backend outage.
+- **Notes:** [Lab 6 Notes](labs/lab6/LAB_NOTES.md)
 
 ---
 
-### Lab 4: Container Orchestration with Kubernetes (Deployment & Service)
+## 5. Automated Verification Results
 
-**Objective:** Deploy the containerized TaskFlow application onto your local Kubernetes cluster (Minikube or Kind) using declarative manifests and expose it via a Service.
+Full verification run via `./verify.sh -c verify.env --suite all --allow-destructive --strict --json report.json --junit junit.xml`:
 
-**Tasks:**
-1. **Deployment Manifest:** Author Kubernetes Deployment manifest(s) in `./k8s`.
-   * Configure at least **3 replicas** for the stateless frontend tier.
-   * Define clear labels, matching selectors, and Pod container templates referencing your published image(s) and container ports.
-   * Default names expected by `verify.env`: namespace `default`, Deployment `ssed-frontend`, frontend Service `ssed-frontend-svc`, backend Service `ssed-backend-svc`. Keep these names or update `verify.env` to match your manifests.
-   * Make the image available to the cluster: use `minikube image load localhost:5000/ssed-frontend:1.0.0` (and the backend image), `kind load docker-image ...`, or push to a registry reachable from the cluster. Set `imagePullPolicy: IfNotPresent` when using locally loaded tags.
-2. **Service Manifest:** Author Kubernetes Service manifest(s) to expose the deployed Pods.
-   * Connect the Service to the Deployment Pods using label selectors.
-   * Map the Service port to the container's target port using `ClusterIP` for internal backend communication and `NodePort` or `LoadBalancer` for external frontend exposure.
-3. **Resilience Verification:**
-   * Apply the manifests (`kubectl apply -f ./k8s`) and confirm all Pods reach a healthy `Running` and `Ready` state.
-   * Manually delete one running Pod and observe Kubernetes automatically recreating a replacement to maintain 3 replicas.
-   * Access the application through the Service endpoint (NodePort or port-forward, e.g. `kubectl port-forward svc/ssed-frontend-svc 8081:80`). You can optionally set `K8S_SERVICE_URL` in `verify.env`; otherwise verification tests through a temporary port-forward.
-
-**Written Question:** Explain the exact purpose of the following fields in your manifests: `apiVersion`, `kind`, `metadata`, `spec`, `replicas`, `selector`, `template`, Service `type`, `port`, and `targetPort`.
+| Suite | Description | Tests Passed | Score |
+| :--- | :--- | :---: | :---: |
+| **Lab 1** | Docker Compose, Bridge Network & Nginx Reverse Proxy | `9 / 9` | `18 / 18` |
+| **Lab 2** | Local Registry (`localhost:5000`) & Ubuntu VM + UFW | `5 / 5` | `12 / 12` |
+| **Lab 3** | Terraform HCL, Secret Audit, Idempotency & State | `6 / 6` | `15 / 15` |
+| **Lab 4** | Kubernetes Manifests, NodePort & Pod Self-Healing | `7 / 7` | `20 / 20` |
+| **Lab 5** | Helm Chart Strict Lint, Templating & Ephemeral Lifecycle | `6 / 6` | `18 / 18` |
+| **Lab 6** | Prometheus Targets, PromQL, Alert Rules & Grafana Dashboard | `5 / 5` | `17 / 17` |
+| **Total** | **All Six Suites** | **`38 / 38`** | **`100 / 100 (100%)`** |
 
 ---
 
-### Lab 5: Application Release Management with Helm Charts
+## 6. Live Screenshots
 
-**Objective:** Package the TaskFlow Kubernetes manifests into a reusable Helm chart and execute a complete versioned release lifecycle.
+### TaskFlow Across Environments (Compose, VM, Terraform, Kubernetes)
 
-**Tasks:**
-1. **Chart Creation & Parameterization:**
-   * Create a custom Helm chart in `./helm/ssed-makeup`.
-   * Convert your static Kubernetes manifests from Lab 4 into parameterized Go templates where the image tag, replica count, and service port are driven from `values.yaml`.
-   * The verification script overrides these exact keys, so use them in `values.yaml` and reference them in templates:
-     * `image.tag` (e.g., `{{ .Values.image.tag }}`),
-     * `replicaCount` (e.g., `replicas: {{ .Values.replicaCount }}`), and
-     * `service.port` (e.g., `port: {{ .Values.service.port }}`).
-   * Set `image.repository` to the same image name you made available to the cluster in Lab 4 (e.g., `localhost:5000/ssed-frontend`), since the lifecycle test only overrides `image.tag`.
-   * Do not hardcode `metadata.namespace`; use the Helm release namespace. Ensure `Chart.yaml` has proper metadata (`apiVersion: v2`, `name`, `description`, `type`, `version`, `appVersion`) and that `helm lint --strict ./helm/ssed-makeup` passes.
-2. **Release Lifecycle Execution:**
-   * **Install:** Ensure the image for tag `1.0.0` is loaded/pullable in the cluster. Deploy Version `1.0.0` as a named Helm release (default expected release name `ssed-release`) and verify it is recorded as **Revision 1**.
-   * **Upgrade:** Make a visible UI change, build and push Version `2.0.0`, make that tag available to the cluster (`minikube image load` / push), and upgrade the release using the new tag. Confirm **Revision 2** is active.
-   * **Rollback:** Simulate a defect in Version `2.0.0`. Inspect release history (`helm history`) and roll back to Revision 1. Verify the live app reverts to Version `1.0.0` and note that rollback creates a new monotonic revision (Revision 3) rather than overwriting Revision 1.
-   * **Uninstall:** Remove the release cleanly and confirm all associated Deployments, Pods, and Services are deleted.
-   * The verification script can also run this entire lifecycle automatically in a temporary namespace when `--allow-destructive` is passed. Tags default to `HELM_V1_TAG=1.0.0` and `HELM_V2_TAG=2.0.0` in `verify.env`.
+| Lab 1 Docker Compose (`127.0.0.1:80`) | Lab 2 Ubuntu VM (`192.168.56.50:80`) |
+| :---: | :---: |
+| ![Lab 1 TaskFlow UI](screenshots/lab1-taskflow-ui.png) | ![Lab 2 VM TaskFlow UI](screenshots/lab2-vm-taskflow-ui.png) |
 
-**Written Question:** Explain how Helm manages application releases across `install`, `upgrade`, `rollback`, and `uninstall` operations, and describe what happens to revision numbering during a rollback.
+| Lab 3 Terraform IaC (`127.0.0.1:8088`) | Lab 4 Kind Kubernetes (`127.0.0.1:30080`) |
+| :---: | :---: |
+| ![Lab 3 Terraform UI](screenshots/lab3-terraform-taskflow-ui.png) | ![Lab 4 K8s UI](screenshots/lab4-k8s-taskflow-ui.png) |
 
----
+### Lab 6 Observability, Firing Alert Simulation and Dashboards
 
-### Lab 6: Observability, Alerting & Dashboards (Prometheus & Grafana)
+| Prometheus Targets (`4/4 UP`) | Prometheus Alert Firing (`TaskFlowBackendDown`) |
+| :---: | :---: |
+| ![Prometheus Targets](screenshots/lab6-prometheus-targets.png) | ![Prometheus Alert Firing](screenshots/lab6-prometheus-alerts-firing.png) |
 
-**Objective:** Implement a local monitoring stack for TaskFlow to detect latency spikes and failures using Prometheus and Grafana.
-
-**Tasks:**
-1. **Metrics Collection with Prometheus:**
-   * Deploy Prometheus on `localhost:9090` to scrape metrics from host/container exporters (`node-exporter` on `9100`, `cadvisor` on `8085`) and application endpoints.
-   * The TaskFlow backend exposes Prometheus metrics at `GET /metrics` (for example `http_requests_total` and `http_request_duration_seconds_bucket`/`_sum`/`_count`) plus `GET /health`. Scrape `backend:3000/metrics` (make sure the Prometheus container shares a Docker network with the backend, e.g. by joining the Compose network) or another reachable address.
-   * Verify in the Prometheus UI (or `/api/v1/targets`) that all configured targets are `UP` (at least 2 UP targets are required) and query live metrics with PromQL.
-2. **Alert Configuration:**
-   * Define at least two alerting rules in `./monitoring/alerts.yml`: one for **elevated response time / slow responses** (e.g., using `http_request_duration_seconds` or a name/query containing `latency`/`slow`/`duration`) and one for **service downtime or increased HTTP error rate** (e.g., `up == 0` or `http_requests_total{status=~"5.."}`).
-   * Mount the rules file into Prometheus and reference it in `rule_files` in `prometheus.yml` (for example `/etc/prometheus/alerts.yml`). Validate with `promtool check rules ./monitoring/alerts.yml` if installed.
-3. **Visualization with Grafana:**
-   * Deploy Grafana on `localhost:3000` and configure Prometheus as its data source. The default credentials expected by `verify.env` are `admin` / `admin`; update `GRAFANA_USER`/`GRAFANA_PASS` (or set `GRAFANA_API_TOKEN`) if you change them.
-   * Build a custom dashboard with at least **4 panels**, each using a non-empty PromQL query: request throughput, response latency, HTTP error rate, and CPU/memory utilization.
-4. **Incident Simulation:**
-   * Generate load (using `hey`/`ab`/`wrk`) or intentionally stop/slow down the backend service.
-   * Capture the live spike/drop on Grafana and verify the corresponding Prometheus alert transitions to `firing` (or `pending`). Set `REQUIRE_FIRING_ALERT=true` in `verify.env` before running verification if you want the script to enforce an active alert.
-
-**Written Questions:**
-1. Differentiate between **Prometheus** and **Grafana** in a monitoring architecture, clearly stating the primary responsibility of each.
-2. Explain how **metrics**, **alerts**, and **dashboards** work together to detect, notify, and diagnose slow response times and intermittent failures in production.
+| Grafana Observability Dashboard (Top Panels) | Grafana Outage Recovery & Resource Panels |
+| :---: | :---: |
+| ![Grafana Dashboard Top](screenshots/lab6-grafana-dashboard.png) | ![Grafana Dashboard Bottom](screenshots/lab6-grafana-panels-bottom.png) |
 
 ---
 
-## 3. Running the Automated Verification Script
+## 7. Endpoints and Port Allocation
 
-Run all commands from the repository root (the relative paths in `verify.env` assume this). On Windows, use **WSL2 Ubuntu** or Git Bash.
+| Component | URL | Host Port | Access |
+| :--- | :--- | :--- | :--- |
+| **TaskFlow Nginx Proxy (Lab 1)** | `http://127.0.0.1` | `80` | External |
+| **TaskFlow Backend / DB / Redis (Lab 1)** | Internal `backend:3000` | — | Internal bridge `app-net` only |
+| **Local OCI Registry (Lab 2)** | `http://localhost:5000` | `5000` | Host & VM (`192.168.56.1:5000`) |
+| **Ubuntu VM TaskFlow (Lab 2)** | `http://192.168.56.50` | `80` (VM) | VirtualBox Host-Only (`ufw` allows `22`, `80`) |
+| **Terraform TaskFlow (Lab 3)** | `http://localhost:8088` | `8088` | External |
+| **Kubernetes NodePort (Lab 4)** | `http://127.0.0.1:30080` | `30080` | External (`ssed-frontend-svc`) |
+| **Prometheus UI & API (Lab 6)** | `http://127.0.0.1:9090` | `9090` | External |
+| **Grafana Dashboard (Lab 6)** | `http://127.0.0.1:3001` | `3001` | External (`3001:3000`; `admin`/`admin`) |
+| **cAdvisor & Node Exporter (Lab 6)** | `http://127.0.0.1:8085`, `http://127.0.0.1:9100` | `8085`, `9100` | Scraped by Prometheus |
 
-1. Make the verification script executable:
-   ```bash
-   chmod +x verify.sh
-   ```
-2. Edit `verify.env` to match your local service names, VM IP/SSH credentials, registry tags, Helm keys, and ports.
-3. Run verification for a specific lab (e.g., Lab 1) with verbose output:
-   ```bash
-   ./verify.sh -c verify.env --suite lab1 -v
-   ```
-4. Run the full end-to-end grading suite (including live K8s Pod chaos self-healing and Helm sandbox lifecycle tests) and export reports:
-   ```bash
-   ./verify.sh -c verify.env --suite all --allow-destructive --strict --json report.json --junit junit.xml
-   ```
+---
 
-### Default `verify.env` Values and What to Change
-`verify.env` is sourced by the script; command-line flags override it.
+## 8. Quick Start Guide
 
-| Lab | Default expectation | Edit `verify.env` when… |
-| :--- | :--- | :--- |
-| **Lab 1** | `./docker-compose.yml`, services `frontend`/`backend`, backend internal port `3000`, proxy `http://127.0.0.1:80` serving `/api/`, `NGINX_CONTAINER` blank (auto-detect) | Your Compose filename, service names, proxy port, or Nginx container name differ |
-| **Lab 2** | Images `localhost:5000/ssed-frontend:1.0.0` and `localhost:5000/ssed-backend:1.0.0`; `VM_PUBLIC_IP`/`VM_SSH_USER`/`VM_SSH_KEY` must be filled; `VM_RESTRICTED_PORTS="3000,3001,5432,6379"` | You use different image names/tags/registry, VM IP, SSH user/key path, or restricted ports |
-| **Lab 3** | `./terraform`; `TF_EXPECT_DESTROYED=false`; destroy log at `./terraform/destroy.log` | You ran `terraform destroy` (set `TF_EXPECT_DESTROYED=true` and save the log) or used another directory |
-| **Lab 4** | `./k8s`; namespace `default`; Deployment `ssed-frontend`; Services `ssed-frontend-svc` and `ssed-backend-svc`; min replicas `3`; `K8S_SERVICE_URL` blank (uses port-forward) | Your manifest names/namespace/replica count differ, or you want to test a direct NodePort URL |
-| **Lab 5** | Chart `./helm/ssed-makeup`; release `ssed-release`; tags `1.0.0`/`2.0.0`; values keys `image.tag`, `replicaCount`, `service.port` | Your chart path, release name, tags, or values key names differ |
-| **Lab 6** | Prometheus `http://127.0.0.1:9090`; rules `./monitoring/alerts.yml`; Grafana `http://127.0.0.1:3000` (`admin`/`admin`); `REQUIRE_FIRING_ALERT=false` | Your ports change, Grafana credentials change, or you are grading the live alert-firing simulation (`REQUIRE_FIRING_ALERT=true`) |
+```bash
+# 1. Prepare runtime secrets (never commit .env)
+cp .env.example .env
 
-Notes:
-* `--strict` enforces stricter static checks: base images in Dockerfiles must be pinned (no untagged images or `:latest`) and `.gitignore` must exclude Terraform state (the repository `.gitignore` already does).
-* `--allow-destructive` enables the live tests that delete a Kubernetes Pod and install/upgrade/rollback/uninstall the Helm chart in a temporary namespace. The cluster must be running and both Helm image tags must be available to it.
-* Tests needing unavailable prerequisites (e.g., Docker, Terraform, `kubectl`, Helm, or a configured VM/SSH key) are reported as `SKIP`; any `FAIL` makes the script exit non-zero.
+# 2. Start Lab 1 application stack
+docker compose up -d --build
+
+# 3. Start Lab 2 local registry and deploy to Ubuntu VM
+docker run -d -p 5000:5000 --restart unless-stopped --name local-registry registry:2
+docker build -t localhost:5000/ssed-backend:1.0.0 ./backend && docker push localhost:5000/ssed-backend:1.0.0
+docker build -t localhost:5000/ssed-frontend:1.0.0 ./frontend && docker push localhost:5000/ssed-frontend:1.0.0
+(cd vm && vagrant up) && ./vm/deploy-vm.sh
+
+# 4. Provision Lab 3 Terraform infrastructure
+terraform -chdir=./terraform init && terraform -chdir=./terraform apply -auto-approve
+
+# 5. Deploy Lab 4 Kubernetes manifests to Kind
+./labs/lab4/setup-k8s.sh
+
+# 6. Test Lab 5 Helm release lifecycle
+./labs/lab5/test-helm-lifecycle.sh
+
+# 7. Start Lab 6 Prometheus & Grafana stack
+docker compose -f ./monitoring/docker-compose.yml up -d
+
+# 8. Run complete automated verification
+./verify.sh -c verify.env --suite all --allow-destructive --strict -v
+```
+
+---
+
+## 9. Documentation and Reports
+
+- [Full Execution Report](EXECUTION_REPORT.md)
+- [Original Lab Manual Reference](LAB_MANUAL.md)
+- [Lab 1 Notes](labs/lab1/LAB_NOTES.md) · [Lab 2 Notes](labs/lab2/LAB_NOTES.md) · [Lab 3 Notes](labs/lab3/LAB_NOTES.md) · [Lab 4 Notes](labs/lab4/LAB_NOTES.md) · [Lab 5 Notes](labs/lab5/LAB_NOTES.md) · [Lab 6 Notes](labs/lab6/LAB_NOTES.md)

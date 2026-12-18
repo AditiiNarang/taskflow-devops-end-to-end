@@ -1,0 +1,11 @@
+{{- if ne .Release.Namespace "default" }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend
+  labels:
+    {{- include "ssed-makeup.labels" . | nindent 4 }}
+spec:
+  type: ExternalName
+  externalName: backend.default.svc.cluster.local
+{{- end }}
